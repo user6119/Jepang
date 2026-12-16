@@ -1,14 +1,17 @@
 """
-Membuat deck Anki (.apkg) dari Kanji_JFT_613.csv
+Membuat deck Anki (.apkg) dari Kanji_JFT_613.csv memakai desain kartu sendiri.
+
+Struktur repo:
+    buat_deck.py
+    Kanji_JFT_613.csv
+    template/front.html   <- desain sisi depan
+    template/back.html    <- desain sisi belakang
+    template/style.css    <- CSS
+    media/                <- opsional: 1.jpg, 1.mp3, dst. (nama = nomor kata)
 
 Pemakaian:
     pip install genanki
     python buat_deck.py
-
-Opsional (nanti, kalau sudah punya):
-    media/<nomor>.jpg  atau .png   -> gambar kartu nomor tsb
-    media/<nomor>.mp3              -> audio kartu nomor tsb
-Contoh: media/1.jpg dan media/1.mp3 untuk 魚.
 """
 import csv
 import html
@@ -17,59 +20,47 @@ import os
 import genanki
 
 CSV_FILE = "Kanji_JFT_613.csv"
+TEMPLATE_DIR = "template"
 MEDIA_DIR = "media"
 OUTPUT = "Kanji_JFT_613.apkg"
 DECK_NAME = "Kanji JFT 613"
 
-# ID ini harus tetap supaya impor ulang memperbarui kartu, bukan menggandakan.
-MODEL_ID = 1607392319
+# ID tetap supaya impor ulang memperbarui kartu, bukan menggandakan.
+MODEL_ID = 1607392320
 DECK_ID = 2059400110
 
-CSS = """
-.card { font-family: "Noto Sans JP", sans-serif; text-align: center;
-        font-size: 22px; color: #222; background: #fff; }
-.kanji { font-size: 64px; margin: 12px 0; }
-.yomi { font-size: 30px; color: #2a6; }
-.arti { font-size: 24px; margin-top: 8px; }
-.gambar img { max-width: 90%; max-height: 240px; margin-top: 12px; }
-.nightMode .card, .night_mode .card { background: #1e1e1e; color: #eee; }
-"""
+# Tambahan CSS: sembunyikan kotak contoh kalimat bila kosong.
+CSS_TAMBAHAN = "\n.example-box:has(.example-jp:empty) { display: none; }\n"
+
+
+def baca(nama):
+    with open(os.path.join(TEMPLATE_DIR, nama), encoding="utf-8") as f:
+        return f.read()
+
 
 model = genanki.Model(
     MODEL_ID,
-    "Kanji JFT",
+    "Kotoba JFT",
     fields=[
         {"name": "No"},
         {"name": "Kanji"},
-        {"name": "Yomi"},
+        {"name": "Furigana"},
         {"name": "Arti"},
         {"name": "Gambar"},
         {"name": "Audio"},
+        {"name": "Contoh_Kalimat"},
+        {"name": "Arti_Kalimat"},
+        {"name": "Level"},
+        {"name": "Kelas_Kata"},
     ],
     templates=[
         {
-            "name": "Kanji -> Bacaan & Arti",
-            "qfmt": '<div class="kanji">{{Kanji}}</div>',
-            "afmt": (
-                '{{FrontSide}}<hr id="answer">'
-                '<div class="yomi">{{Yomi}}</div>'
-                '<div class="arti">{{Arti}}</div>'
-                '<div class="gambar">{{Gambar}}</div>'
-                "{{Audio}}"
-            ),
-        },
-        {
-            "name": "Arti -> Kanji",
-            "qfmt": '<div class="arti">{{Arti}}</div><div class="gambar">{{Gambar}}</div>',
-            "afmt": (
-                '{{FrontSide}}<hr id="answer">'
-                '<div class="kanji">{{Kanji}}</div>'
-                '<div class="yomi">{{Yomi}}</div>'
-                "{{Audio}}"
-            ),
-        },
+            "name": "Kotoba",
+            "qfmt": baca("front.html"),
+            "afmt": baca("back.html"),
+        }
     ],
-    css=CSS,
+    css=baca("style.css") + CSS_TAMBAHAN,
 )
 
 deck = genanki.Deck(DECK_ID, DECK_NAME)
@@ -92,11 +83,12 @@ with open(CSV_FILE, encoding="utf-8-sig", newline="") as f:
         yomi = html.escape(row["読み方"].strip())
         arti = html.escape(row["意味"].strip())
 
-        gambar_html = ""
+        # Template memakai <img src="{{Gambar}}">, jadi field hanya berisi nama file.
+        gambar_nama = ""
         gambar = cari_media(nomor, (".jpg", ".jpeg", ".png", ".webp"))
         if gambar:
             media_files.append(gambar)
-            gambar_html = f'<img src="{os.path.basename(gambar)}">'
+            gambar_nama = os.path.basename(gambar)
 
         audio_tag = ""
         audio = cari_media(nomor, (".mp3", ".ogg", ".wav"))
@@ -107,7 +99,7 @@ with open(CSV_FILE, encoding="utf-8-sig", newline="") as f:
         deck.add_note(
             genanki.Note(
                 model=model,
-                fields=[nomor, kanji, yomi, arti, gambar_html, audio_tag],
+                fields=[nomor, kanji, yomi, arti, gambar_nama, audio_tag, "", "", "", ""],
                 guid=genanki.guid_for("kanji-jft", nomor),
             )
         )
