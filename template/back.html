@@ -1,0 +1,131 @@
+<div class="kotoba-card">
+    <div class="card-header">
+        <div class="header-left">
+            <span class="jft-title">JFT BASIC</span>
+            <span class="jft-kanji">国際交流基金</span>
+        </div>
+        
+        <svg class="barcode" xmlns="http://www.w3.org/2000/svg" viewBox="10 0 200 100" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="Barcode Code 128: Kerja di Jepang">
+            <g fill="#03080C">
+                <rect x="10" y="0" width="2" height="100"/>
+                <rect x="13" y="0" width="1" height="100"/>
+                <rect x="16" y="0" width="1" height="100"/>
+                <rect x="21" y="0" width="1" height="100"/>
+                <rect x="23" y="0" width="2" height="100"/>
+                <rect x="28" y="0" width="3" height="100"/>
+                <rect x="32" y="0" width="1" height="100"/>
+                <rect x="34" y="0" width="2" height="100"/>
+                <rect x="38" y="0" width="1" height="100"/>
+                <rect x="43" y="0" width="1" height="100"/>
+                <rect x="46" y="0" width="1" height="100"/>
+                <rect x="49" y="0" width="4" height="100"/>
+                <rect x="54" y="0" width="1" height="100"/>
+                <rect x="59" y="0" width="2" height="100"/>
+                <rect x="63" y="0" width="1" height="100"/>
+                <rect x="65" y="0" width="1" height="100"/>
+                <rect x="68" y="0" width="1" height="100"/>
+                <rect x="70" y="0" width="2" height="100"/>
+                <rect x="76" y="0" width="2" height="100"/>
+                <rect x="79" y="0" width="2" height="100"/>
+                <rect x="83" y="0" width="2" height="100"/>
+                <rect x="87" y="0" width="1" height="100"/>
+                <rect x="92" y="0" width="1" height="100"/>
+                <rect x="95" y="0" width="2" height="100"/>
+                <rect x="98" y="0" width="1" height="100"/>
+                <rect x="103" y="0" width="2" height="100"/>
+                <rect x="106" y="0" width="1" height="100"/>
+                <rect x="109" y="0" width="2" height="100"/>
+                <rect x="112" y="0" width="2" height="100"/>
+                <rect x="116" y="0" width="2" height="100"/>
+                <rect x="120" y="0" width="1" height="100"/>
+                <rect x="122" y="0" width="2" height="100"/>
+                <rect x="125" y="0" width="3" height="100"/>
+                <rect x="131" y="0" width="1" height="100"/>
+                <rect x="133" y="0" width="2" height="100"/>
+                <rect x="137" y="0" width="1" height="100"/>
+                <rect x="142" y="0" width="1" height="100"/>
+                <rect x="144" y="0" width="1" height="100"/>
+                <rect x="147" y="0" width="4" height="100"/>
+                <rect x="153" y="0" width="1" height="100"/>
+                <rect x="156" y="0" width="1" height="100"/>
+                <rect x="158" y="0" width="2" height="100"/>
+                <rect x="164" y="0" width="2" height="100"/>
+                <rect x="170" y="0" width="1" height="100"/>
+                <rect x="172" y="0" width="1" height="100"/>
+                <rect x="175" y="0" width="1" height="100"/>
+                <rect x="178" y="0" width="2" height="100"/>
+                <rect x="181" y="0" width="1" height="100"/>
+                <rect x="186" y="0" width="2" height="100"/>
+                <rect x="191" y="0" width="1" height="100"/>
+                <rect x="193" y="0" width="1" height="100"/>
+                <rect x="197" y="0" width="2" height="100"/>
+                <rect x="202" y="0" width="3" height="100"/>
+                <rect x="206" y="0" width="1" height="100"/>
+                <rect x="208" y="0" width="2" height="100"/>
+            </g>
+        </svg>
+    </div>
+    
+    <div class="card-body-back">
+        {{#Gambar}}
+        <div class="image-container-back">
+            <img src="{{Gambar}}" alt="Gambar Kotoba">
+        </div>
+        {{/Gambar}}
+
+        <div class="word-block">
+            <div class="furigana-main">{{Furigana}}</div>
+            <div class="kanji">{{Kanji}}</div>
+            
+            <div class="meaning-row">
+                <div class="meaning">{{Arti}}</div>
+                <button class="audio-btn" onclick="playSound()" title="Dengarkan">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="example-box">
+            <div class="example-jp">{{Contoh_Kalimat}}</div>
+            <div class="example-id">{{Arti_Kalimat}}</div>
+        </div>
+
+        <div class="bottom-row">
+            <span>{{Level}}</span>
+            <span>{{Kelas_Kata}}</span>
+        </div>
+
+        <div class="custom-buttons">
+            <button class="btn btn-again" onclick="pycmd('ease1')">Again</button>
+            <button class="btn btn-good" onclick="pycmd('ease3')">Good</button>
+        </div>
+
+        <!-- Audio disembunyikan agar bisa diputar lewat tombol kustom -->
+        <div id="audio-holder" style="display:none;">{{Audio}}</div>
+    </div>
+</div>
+
+<script>
+    // Konversi otomatis format furigana 漢字[かな] jika belum berupa <ruby>
+    (function() {
+        var el = document.querySelector(".example-jp");
+        if (el && el.innerHTML.indexOf("<ruby>") === -1) {
+            el.innerHTML = el.innerHTML.replace(/([^\s>]+)\[([^\]]+)\]/g, "<ruby>$1<rt>$2</rt></ruby>");
+        }
+    })();
+
+    // Fungsi memutar audio dari field {{Audio}}
+    function playSound() {
+        var audio = document.querySelector("#audio-holder audio");
+        if (audio) {
+            audio.currentTime = 0;
+            audio.play();
+        } else if (typeof pycmd === "function") {
+            pycmd("replay");
+        }
+    }
+                  </script>
