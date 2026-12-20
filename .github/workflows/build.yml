@@ -16,8 +16,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Pasang genanki
-        run: pip install genanki
+      - name: Unduh deck Kaishi dari Release
+        run: |
+          mkdir -p source
+          curl -L --fail -o source/kaishi.apkg "https://github.com/user6119/Jepang/releases/download/kaishi-media/Kaishi_15k_Indonesia_JLPT_N5_N4.apkg"
+          ls -lh source/kaishi.apkg
+
+      - name: Pasang genanki & zstandard
+        run: pip install genanki zstandard
 
       - name: Buat file .apkg
         run: python buat_deck.py
@@ -29,4 +35,3 @@ jobs:
           git add Kanji_JFT_613.apkg
           git commit -m "Update deck" || echo "Tidak ada perubahan"
           git push
-          
