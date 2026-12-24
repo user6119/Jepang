@@ -22,16 +22,28 @@ jobs:
           curl -L --fail -o source/kaishi.apkg "https://github.com/user6119/Jepang/releases/download/kaishi-media/Kaishi_15k_Indonesia_JLPT_N5_N4.apkg"
           ls -lh source/kaishi.apkg
 
-      - name: Pasang genanki & zstandard
-        run: pip install genanki zstandard
+      - name: Cache media (audio & gambar)
+        uses: actions/cache@v4
+        with:
+          path: |
+            audio_cache
+            image_cache
+          key: media-cache-${{ hashFiles('Kanji_JFT_613.csv') }}-v1
+          restore-keys: |
+            media-cache-
+
+      - name: Pasang dependensi
+        run: pip install genanki zstandard requests pykakasi edge-tts Pillow
 
       - name: Buat file .apkg
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python buat_deck.py
 
-      - name: Simpan hasil ke repo
+      - name: Simpan hasil & cache kalimat ke repo
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add Kanji_JFT_613.apkg
-          git commit -m "Update deck" || echo "Tidak ada perubahan"
+          git add Kanji_JFT_613.apkg cache_kalimat.json 2>/dev/null || true
+          git commit -m "Update deck & cache" || echo "Tidak ada perubahan"
           git push
