@@ -2,33 +2,64 @@
 Membuat deck Anki (.apkg) dari Kanji_JFT_613.csv.
 
 Sumber data:
-- Kanji, Furigana, Arti, No -> Kanji_JFT_613.csv
-- Audio, Contoh Kalimat + Furigana, Arti Kalimat -> source/kaishi.apkg
-- Gambar -> URL di CSV (kolom Gambar/URL_Gambar) atau file lokal media/{nomor}.jpg
-- Level -> default "A2" (atau dari CSV jika ada)
-- Kelas_Kata -> dari CSV jika ada, atau dideteksi otomatis
+- Kanji, Furigana, Arti, No -> CSV
+- Audio:
+  * Kata kerja (～ます): hanya bentuk sopan (lokal -> OJAD/Wiktionary/Wikimedia -> edge-tts).
+  * Non-kata kerja: Kaishi Word Audio -> manusia lain -> edge-tts.
+- Contoh kalimat + furigana + arti kalimat:
+  * Kaishi -> cache -> Tatoeba -> Wiktionary -> Gemini -> kosong.
+- Gambar:
+  * URL CSV -> file lokal -> cache -> Wikimedia/Openverse -> kosong.
+  * Tidak memakai gambar AI, tidak mengambil dari Kaishi.
+- Level: default A2
+- Kelas_Kata: deteksi otomatis
 """
+import asyncio
 import csv
 import html
+import io
 import json
 import os
 import re
 import sqlite3
 import tempfile
+import urllib.parse
 import zipfile
 
 import genanki
+import requests
+from PIL import Image
+from pykakasi import kakasi
+
+try:
+    import edge_tts
+except Exception:
+    edge_tts = None
 
 CSV_FILE = "Kanji_JFT_613.csv"
 KAISHI_APKG = "source/kaishi.apkg"
 TEMPLATE_DIR = "template"
 MEDIA_DIR = "media"
 EXTRACT_DIR = "extracted_media"
+AUDIO_CACHE_DIR = "audio_cache"
+IMAGE_CACHE_DIR = "image_cache"
+CACHE_KALIMAT = "cache_kalimat.json"
 OUTPUT = "Kanji_JFT_613.apkg"
 DECK_NAME = "Kanji JFT 613"
+TTS_VOICE = "ja-JP-NanamiNeural"
+GEMINI_MODEL = "gemini-2.0-flash"
+
+MAX_IMAGE_WIDTH = 600
+IMAGE_QUALITY = 80
 
 MODEL_ID = 1607392320
 DECK_ID = 2059400110
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; AnkiDeckBuilder/1.0; +https://github.com/user6119/Jepang)"
+}
+
+KAKASI = kakasi()
 
 
 def baca(nama):
@@ -36,7 +67,7 @@ def baca(nama):
         return f.read()
 
 
-# ---------- Normalisasi & kandidat pencocokan ----------
+# ---------- Normalisasi & pencocokan ----------
 def norm(s):
     s = (s or "").strip()
     s = s.replace("～", "").replace("~", "").replace("〜", "")
@@ -51,7 +82,6 @@ def kandidat_kata(kata, yomi=""):
         hasil.add(k)
         hasil.add(norm(k))
 
-        # Isi dalam kurung: ～式（成人式） -> 成人式, 式
         m = re.search(r"[（(]([^）)]+)[）)]", k)
         if m:
             isi = norm(m.group(1))
@@ -62,13 +92,11 @@ def kandidat_kata(kata, yomi=""):
                 hasil.add(luar)
 
         kn = norm(k)
-        # Kata kerja ～します -> ～する
         if kn.endswith("します"):
             base = kn[:-3]
             hasil.add(base + "する")
             if base:
                 hasil.add(base)
-        # Kata kerja ～ます -> bentuk kamus
         elif kn.endswith("ます"):
             stem = kn[:-2]
             hasil.add(stem)
@@ -92,13 +120,32 @@ def kandidat_kata(kata, yomi=""):
     return {h for h in hasil if h}
 
 
-# ---------- Furigana Kaishi -> <ruby> ----------
+# ---------- Furigana ----------
 def furi_ke_ruby(teks):
     if not teks:
         return ""
     teks = re.sub(r"\]\s+(?=[一-龯々])", "]", teks)
     teks = re.sub(r"([一-龯々]+)\[([^\]]+)\]", r"<ruby>\1<rt>\2</rt></ruby>", teks)
     return teks
+
+
+def teks_ke_furi_ruby(teks, kata_target=""):
+    if not teks:
+        return ""
+    hasil = []
+    for item in KAKASI.convert(teks):
+        orig = item.get("orig", "")
+        hira = item.get("hira", "")
+        if re.search(r"[一-龯々]", orig) and hira and hira != orig:
+            hasil.append(f"{orig}[{hira}]")
+        else:
+            hasil.append(orig)
+    gabung = "".join(hasil)
+    html_ruby = furi_ke_ruby(gabung)
+    if kata_target:
+        t = re.escape(kata_target)
+        html_ruby = re.sub(rf"(?<!>)({t})(?!<)", r"<b>\1</b>", html_ruby, count=1)
+    return html_ruby
 
 
 # ---------- Deteksi Kelas Kata ----------
@@ -121,7 +168,6 @@ def deteksi_kelas_kata(kata):
     k = (kata or "").strip()
     if not k:
         return ""
-
     if "～" in k or "~" in k or "〜" in k:
         return "AFIKS / POLA"
     if k.endswith("ます"):
@@ -137,10 +183,10 @@ def deteksi_kelas_kata(kata):
     return "KATA BENDA"
 
 
-# ---------- Baca Kaishi .apkg ----------
+# ---------- Kaishi ----------
 def baca_kaishi(path):
     if not os.path.isfile(path):
-        print(f"[INFO] File {path} tidak ditemukan. Lewati pengambilan dari Kaishi.")
+        print(f"[INFO] {path} tidak ditemukan.")
         return {}, {}
 
     if os.path.isdir(EXTRACT_DIR):
@@ -150,7 +196,6 @@ def baca_kaishi(path):
         os.makedirs(EXTRACT_DIR, exist_ok=True)
 
     media_map = {}
-
     with zipfile.ZipFile(path, "r") as zf:
         nama_entries = set(zf.namelist())
 
@@ -164,8 +209,7 @@ def baca_kaishi(path):
                     media_json = json.loads(
                         zstd.ZstdDecompressor().decompress(raw_media).decode("utf-8")
                     )
-                except Exception as e:
-                    print("[WARN] Gagal baca media JSON Kaishi:", e)
+                except Exception:
                     media_json = {}
             for entry_idx, fname in media_json.items():
                 media_map[fname] = entry_idx
@@ -176,7 +220,6 @@ def baca_kaishi(path):
                 db_entry = cand
                 break
         if not db_entry:
-            print("[WARN] Database collection tidak ditemukan di .apkg Kaishi.")
             return {}, media_map
 
         raw = zf.read(db_entry)
@@ -184,8 +227,7 @@ def baca_kaishi(path):
             try:
                 import zstandard as zstd
                 raw = zstd.ZstdDecompressor().decompress(raw)
-            except Exception as e:
-                print("[WARN] Gagal dekompresi database Kaishi:", e)
+            except Exception:
                 return {}, media_map
 
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite")
@@ -222,8 +264,7 @@ def baca_kaishi(path):
             return flds[i].strip()
 
         index = {}
-        rows = cur.execute("SELECT flds FROM notes").fetchall()
-        for (flds_raw,) in rows:
+        for (flds_raw,) in cur.execute("SELECT flds FROM notes").fetchall():
             flds = flds_raw.split("\x1f")
             word = getf(flds, "Word")
             reading = getf(flds, "Word Reading")
@@ -234,143 +275,351 @@ def baca_kaishi(path):
 
             if not word:
                 continue
-
             data = {
                 "audio": audio,
                 "contoh_ruby": furi_ke_ruby(sent_furi or sent),
                 "arti_kalimat": sent_meaning,
             }
-
             for key in kandidat_kata(word, reading):
                 if key not in index:
                     index[key] = data
 
         conn.close()
         os.unlink(tmp.name)
-        print(f"[INFO] Kaishi dimuat: {len(index)} kunci pencarian.")
+        print(f"[INFO] Kaishi dimuat: {len(index)} kunci.")
         return index, media_map
 
 
-def ekstrak_audio(fname, media_map, zf):
-    if not fname or not media_map:
+def ekstrak_audio_kaishi(fname, media_map, zf, dest_name):
+    if not fname or not media_map or not zf:
         return None
     entry = media_map.get(fname)
     if not entry or entry not in zf.namelist():
         return None
-    dest = os.path.join(EXTRACT_DIR, fname)
+    os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
+    dest = os.path.join(AUDIO_CACHE_DIR, dest_name)
     if not os.path.isfile(dest):
         with open(dest, "wb") as f:
             f.write(zf.read(entry))
     return dest
 
 
-# ---------- Bangun Deck ----------
-model = genanki.Model(
-    MODEL_ID,
-    "Kotoba JFT",
-    fields=[
-        {"name": "No"},
-        {"name": "Kanji"},
-        {"name": "Furigana"},
-        {"name": "Arti"},
-        {"name": "Gambar"},
-        {"name": "Audio"},
-        {"name": "Contoh_Kalimat"},
-        {"name": "Arti_Kalimat"},
-        {"name": "Level"},
-        {"name": "Kelas_Kata"},
-    ],
-    templates=[{
-        "name": "Kotoba",
-        "qfmt": baca("front.html"),
-        "afmt": baca("back.html"),
-    }],
-    css=baca("style.css"),
-)
+# ---------- Audio web manusia ----------
+def simpan_audio_valid(resp, dest):
+    if resp.status_code != 200:
+        return None
+    ct = resp.headers.get("Content-Type", "")
+    if "audio" not in ct and not resp.content[:4] in (b"OggS", b"ID3\x03", b"ID3\x04"):
+        if len(resp.content) < 1000:
+            return None
+    os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
+    with open(dest, "wb") as f:
+        f.write(resp.content)
+    return dest
 
-deck = genanki.Deck(DECK_ID, DECK_NAME)
-media_files = []
-media_seen = set()
 
-kaishi_index, kaishi_media_map = baca_kaishi(KAISHI_APKG)
-zf_kaishi = zipfile.ZipFile(KAISHI_APKG, "r") if os.path.isfile(KAISHI_APKG) else None
-
-jumlah = 0
-ketemu_kaishi = 0
-
-with open(CSV_FILE, encoding="utf-8-sig", newline="") as f:
-    for row in csv.DictReader(f):
-        nomor = (row.get("番号") or "").strip()
-        kanji_mentah = (row.get("漢字") or "").strip()
-        yomi_mentah = (row.get("読み方") or "").strip()
-        arti = html.escape((row.get("意味") or "").strip())
-
-        kanji = html.escape(kanji_mentah)
-        yomi = html.escape(yomi_mentah)
-
-        # Gambar
-        gambar_field = ""
-        gambar_csv = (row.get("Gambar") or row.get("URL_Gambar") or "").strip()
-        if gambar_csv.startswith(("http://", "https://")):
-            gambar_field = gambar_csv
-        else:
-            for ext in (".jpg", ".jpeg", ".png", ".webp"):
-                p = os.path.join(MEDIA_DIR, f"{nomor}{ext}")
-                if os.path.isfile(p):
-                    media_files.append(p)
-                    gambar_field = os.path.basename(p)
-                    break
-
-        # Ambil dari Kaishi
-        audio_tag = ""
-        contoh = ""
-        arti_kal = ""
-
-        for key in kandidat_kata(kanji_mentah, yomi_mentah):
-            if key in kaishi_index:
-                d = kaishi_index[key]
-                audio_tag = d["audio"]
-                contoh = d["contoh_ruby"]
-                arti_kal = html.escape(d["arti_kalimat"])
-                ketemu_kaishi += 1
-                break
-
-        if audio_tag.startswith("[sound:") and zf_kaishi:
-            fname = audio_tag[7:-1]
-            path = ekstrak_audio(fname, kaishi_media_map, zf_kaishi)
-            if path and path not in media_seen:
-                media_files.append(path)
-                media_seen.add(path)
-
-        # Level & Kelas Kata
-        level = html.escape((row.get("Level") or "A2").strip())
-        kelas_csv = (row.get("Kelas_Kata") or "").strip()
-        kelas = html.escape(kelas_csv if kelas_csv else deteksi_kelas_kata(kanji_mentah))
-
-        deck.add_note(
-            genanki.Note(
-                model=model,
-                fields=[
-                    nomor,
-                    kanji,
-                    yomi,
-                    arti,
-                    gambar_field,
-                    audio_tag,
-                    contoh,
-                    arti_kal,
-                    level,
-                    kelas,
-                ],
-                guid=genanki.guid_for("kanji-jft", nomor),
-            )
+def cari_audio_wikimedia(kata, dest):
+    try:
+        q = urllib.parse.quote(f"filetype:audio {kata}")
+        url = (
+            "https://commons.wikimedia.org/w/api.php"
+            f"?action=query&list=search&srsearch={q}&srnamespace=6&format=json&srlimit=5"
         )
-        jumlah += 1
+        r = requests.get(url, headers=HEADERS, timeout=15)
+        if r.status_code != 200:
+            return None
+        for item in r.json().get("query", {}).get("search", []):
+            title = item.get("title", "")
+            if not title.lower().endswith((".ogg", ".mp3", ".wav", ".oga")):
+                continue
+            info_url = (
+                "https://commons.wikimedia.org/w/api.php"
+                f"?action=query&titles={urllib.parse.quote(title)}&prop=imageinfo"
+                "&iiprop=url&format=json"
+            )
+            ri = requests.get(info_url, headers=HEADERS, timeout=15).json()
+            for _, p in ri.get("query", {}).get("pages", {}).items():
+                ii = p.get("imageinfo", [])
+                if ii and ii[0].get("url"):
+                    ra = requests.get(ii[0]["url"], headers=HEADERS, timeout=20)
+                    hasil = simpan_audio_valid(ra, dest)
+                    if hasil:
+                        return hasil
+    except Exception:
+        pass
+    return None
 
-if zf_kaishi:
-    zf_kaishi.close()
 
-package = genanki.Package(deck)
-package.media_files = media_files
-package.write_to_file(OUTPUT)
-print(f"Selesai: {jumlah} kartu, {ketemu_kaishi} cocok dengan Kaishi, {len(media_files)} media -> {OUTPUT}")
+def cari_audio_wiktionary(kata, dest):
+    try:
+        url = f"https://ja.wiktionary.org/api/rest_v1/page/media-list/{urllib.parse.quote(kata)}"
+        r = requests.get(url, headers=HEADERS, timeout=15)
+        if r.status_code != 200:
+            url = f"https://en.wiktionary.org/api/rest_v1/page/media-list/{urllib.parse.quote(kata)}"
+            r = requests.get(url, headers=HEADERS, timeout=15)
+        if r.status_code != 200:
+            return None
+        for it in r.json().get("items", []):
+            if it.get("type") != "audio":
+                continue
+            src = it.get("srcset") or []
+            if not src:
+                continue
+            src_url = src[0].get("src")
+            if src_url.startswith("//"):
+                src_url = "https:" + src_url
+            ra = requests.get(src_url, headers=HEADERS, timeout=20)
+            hasil = simpan_audio_valid(ra, dest)
+            if hasil:
+                return hasil
+    except Exception:
+        pass
+    return None
+
+
+def cari_audio_ojad(kata, dest):
+    try:
+        url = f"https://www.gavo.t.u-tokyo.ac.jp/ojad/search/index/word:{urllib.parse.quote(kata)}"
+        r = requests.get(url, headers=HEADERS, timeout=15)
+        if r.status_code != 200:
+            return None
+        matches = re.findall(r'(/ojad/sound4/mp3/[^"\']+\.mp3)', r.text)
+        for m in matches[:5]:
+            audio_url = "https://www.gavo.t.u-tokyo.ac.jp" + m
+            ra = requests.get(audio_url, headers={**HEADERS, "Referer": url}, timeout=20)
+            hasil = simpan_audio_valid(ra, dest)
+            if hasil:
+                return hasil
+    except Exception:
+        pass
+    return None
+
+
+def cari_audio_manusia_web(kata, dest):
+    for fn in (cari_audio_ojad, cari_audio_wiktionary, cari_audio_wikimedia):
+        res = fn(kata, dest)
+        if res:
+            return res
+    return None
+
+
+# ---------- TTS ----------
+def buat_tts(teks, dest):
+    if not edge_tts or not teks:
+        return None
+    os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
+
+    async def _run():
+        comm = edge_tts.Communicate(teks, TTS_VOICE)
+        await comm.save(dest)
+
+    try:
+        asyncio.run(_run())
+        if os.path.isfile(dest) and os.path.getsize(dest) > 500:
+            return dest
+    except Exception as e:
+        print(f"[WARN] TTS gagal untuk {teks}: {e}")
+    return None
+
+
+# ---------- Gambar ----------
+def translate_id_to_en(text):
+    try:
+        r = requests.get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": text, "langpair": "id|en"},
+            headers=HEADERS, timeout=15
+        )
+        if r.status_code == 200:
+            data = r.json()
+            hasil = data.get("responseData", {}).get("translatedText", "")
+            if hasil and hasil.lower() != text.lower():
+                return hasil
+    except Exception:
+        pass
+    return text
+
+
+def simpan_gambar_valid(resp, dest):
+    if resp.status_code != 200:
+        return None
+    ct = resp.headers.get("Content-Type", "")
+    if "image" not in ct:
+        return None
+    if len(resp.content) < 2000:
+        return None
+    try:
+        img = Image.open(io.BytesIO(resp.content))
+        img = img.convert("RGB")
+        if img.width > MAX_IMAGE_WIDTH:
+            ratio = MAX_IMAGE_WIDTH / img.width
+            img = img.resize((MAX_IMAGE_WIDTH, int(img.height * ratio)), Image.LANCZOS)
+        os.makedirs(IMAGE_CACHE_DIR, exist_ok=True)
+        img.save(dest, "JPEG", quality=IMAGE_QUALITY, optimize=True)
+        return dest
+    except Exception:
+        return None
+
+
+def simpan_gambar_lokal(path, dest):
+    try:
+        img = Image.open(path).convert("RGB")
+        if img.width > MAX_IMAGE_WIDTH:
+            ratio = MAX_IMAGE_WIDTH / img.width
+            img = img.resize((MAX_IMAGE_WIDTH, int(img.height * ratio)), Image.LANCZOS)
+        os.makedirs(IMAGE_CACHE_DIR, exist_ok=True)
+        img.save(dest, "JPEG", quality=IMAGE_QUALITY, optimize=True)
+        return dest
+    except Exception:
+        return None
+
+
+def cari_gambar_wikimedia(query, dest):
+    try:
+        q = urllib.parse.quote(f"filetype:bitmap {query}")
+        url = (
+            "https://commons.wikimedia.org/w/api.php"
+            f"?action=query&list=search&srsearch={q}&srnamespace=6&format=json&srlimit=5"
+        )
+        r = requests.get(url, headers=HEADERS, timeout=15)
+        if r.status_code != 200:
+            return None
+        for item in r.json().get("query", {}).get("search", []):
+            title = item.get("title", "")
+            if not title.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                continue
+            info_url = (
+                "https://commons.wikimedia.org/w/api.php"
+                f"?action=query&titles={urllib.parse.quote(title)}&prop=imageinfo"
+                "&iiprop=url&iiurlwidth=600&format=json"
+            )
+            ri = requests.get(info_url, headers=HEADERS, timeout=15).json()
+            for _, p in ri.get("query", {}).get("pages", {}).items():
+                ii = p.get("imageinfo", [])
+                if ii:
+                    img_url = ii[0].get("thumburl") or ii[0].get("url")
+                    if img_url:
+                        ra = requests.get(img_url, headers=HEADERS, timeout=20)
+                        hasil = simpan_gambar_valid(ra, dest)
+                        if hasil:
+                            return hasil
+    except Exception:
+        pass
+    return None
+
+
+def cari_gambar_openverse(query, dest):
+    try:
+        url = "https://api.openverse.org/v1/images/"
+        params = {
+            "q": query,
+            "page_size": 5,
+            "license_type": "all-cc",
+            "mature": "false",
+        }
+        r = requests.get(url, params=params, headers=HEADERS, timeout=15)
+        if r.status_code != 200:
+            return None
+        for item in r.json().get("results", []):
+            img_url = item.get("url") or item.get("thumbnail")
+            if not img_url:
+                continue
+            ra = requests.get(img_url, headers=HEADERS, timeout=20)
+            hasil = simpan_gambar_valid(ra, dest)
+            if hasil:
+                return hasil
+    except Exception:
+        pass
+    return None
+
+
+def cari_gambar_web(kata, arti, dest):
+    queries = []
+    if arti:
+        en = translate_id_to_en(arti)
+        if en and en != arti:
+            queries.append(en)
+        queries.append(arti)
+    k = norm(kata)
+    if k:
+        queries.append(k)
+
+    for q in queries:
+        for fn in (cari_gambar_wikimedia, cari_gambar_openverse):
+            res = fn(q, dest)
+            if res:
+                return res
+    return None
+
+
+# ---------- Kalimat fallback ----------
+def cari_tatoeba(kata):
+    try:
+        q = urllib.parse.quote(kata)
+        url = f"https://tatoeba.org/en/api_v0/search?from=jpn&to=ind&query={q}&orphans=no&unapproved=no&sort=relevance"
+        r = requests.get(url, headers=HEADERS, timeout=20)
+        if r.status_code != 200:
+            url = f"https://tatoeba.org/en/api_v0/search?from=jpn&query={q}&sort=relevance"
+            r = requests.get(url, headers=HEADERS, timeout=20)
+        if r.status_code != 200:
+            return None
+        kandidat = []
+        for res in r.json().get("results", []):
+            text = (res.get("text") or "").strip()
+            if not text or kata not in text or len(text) > 30:
+                continue
+            trans_ind = ""
+            trans_eng = ""
+            for tr in res.get("translations", []):
+                lang = tr.get("lang")
+                if lang == "ind" and not trans_ind:
+                    for t in tr.get("text", []):
+                        trans_ind = t
+                elif lang == "eng" and not trans_eng:
+                    for t in tr.get("text", []):
+                        trans_eng = t
+            arti = trans_ind or trans_eng
+            if arti:
+                kandidat.append((len(text), text, arti))
+        if not kandidat:
+            return None
+        kandidat.sort(key=lambda x: x[0])
+        _, text, arti = kandidat[0]
+        return {
+            "contoh_ruby": teks_ke_furi_ruby(text, kata),
+            "arti_kalimat": arti,
+        }
+    except Exception:
+        return None
+
+
+def cari_wiktionary_contoh(kata):
+    try:
+        url = (
+            "https://en.wiktionary.org/w/api.php"
+            f"?action=parse&page={urllib.parse.quote(kata)}&prop=wikitext&format=json"
+        )
+        r = requests.get(url, headers=HEADERS, timeout=20)
+        if r.status_code != 200:
+            return None
+        wikitext = r.json().get("parse", {}).get("wikitext", {}).get("*", "")
+        matches = re.findall(r"#[:*]?\s*(?:{{(?:ja-x|usex|ux)\|)([^|}]+)", wikitext)
+        for m in matches:
+            if len(m) <= 30 and re.search(r"[一-龯ぁ-んァ-ン]", m):
+                return {
+                    "contoh_ruby": teks_ke_furi_ruby(m, kata),
+                    "arti_kalimat": ""
+                }
+    except Exception:
+        pass
+    return None
+
+
+def generate_gemini(kata, yomi, arti):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+    try:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{GEMINI_MODEL}:generateCon
