@@ -2,6 +2,11 @@ name: Buat deck Anki
 
 on:
   workflow_dispatch:
+    inputs:
+      max_words:
+        description: "Batasi jumlah kata untuk uji cepat (0 = semua 613)"
+        required: false
+        default: "0"
 
 permissions:
   contents: write
@@ -9,6 +14,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -19,31 +25,56 @@ jobs:
       - name: Unduh deck Kaishi dari Release
         run: |
           mkdir -p source
-          curl -L --fail -o source/kaishi.apkg "https://github.com/user6119/Jepang/releases/download/kaishi-media/Kaishi_15k_Indonesia_JLPT_N5_N4.apkg"
+          curl -L --fail --max-time 300 -o source/kaishi.apkg "https://github.com/user6119/Jepang/releases/download/kaishi-media/Kaishi_15k_Indonesia_JLPT_N5_N4.apkg"
           ls -lh source/kaishi.apkg
 
-      - name: Cache media (audio & gambar)
-        uses: actions/cache@v4
+      - name: Restore cache media
+        id: cache-media
+        uses: actions/cache/restore@v4
         with:
           path: |
             audio_cache
             image_cache
-          key: media-cache-${{ hashFiles('Kanji_JFT_613.csv') }}-v2
+          key: media-cache-${{ hashFiles('Kanji_JFT_613.csv') }}-${{ github.run_id }}
           restore-keys: |
-            media-cache-
+            media-cache-${{ hashFiles('Kanji_JFT_613.csv') }}-
 
       - name: Pasang dependensi
-        run: pip install genanki zstandard requests pykakasi edge-tts Pillow
+        run: pip install --quiet genanki zstandard requests pykakasi edge-tts Pillow
 
       - name: Buat file .apkg
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python buat_deck.py
+          MAX_WORDS: ${{ github.event.inputs.max_words }}
+          MAX_WORKERS: "4"
+        run: python -u buat_deck.py
 
-      - name: Simpan hasil, cache & laporan ke repo
+      - name: Simpan cache media (selalu)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            audio_cache
+            image_cache
+          key: media-cache-${{ hashFiles('Kanji_JFT_613.csv') }}-${{ github.run_id }}
+
+      - name: Commit hasil, cache kalimat & laporan
+        if: always()
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add Kanji_JFT_613.apkg cache_kalimat.json laporan_tanpa_gambar.json laporan_tanpa_gambar.txt 2>/dev/null || true
-          git commit -m "Update deck, cache & laporan gambar" || echo "Tidak ada perubahan"
-          git push
+          git add Kanji_JFT_613.apkg cache_kalimat.json cache_translate.json \
+                  laporan_tanpa_gambar.json laporan_tanpa_gambar.txt 2>/dev/null || true
+          git commit -m "Update deck, cache & laporan" || echo "Tidak ada perubahan"
+          git push || echo "Push gagal (bukan fatal)"
+
+      - name: Ringkasan hasil
+        if: always()
+        run: |
+          echo "## Ringkasan Build" >> $GITHUB_STEP_SUMMARY
+          if [ -f laporan_tanpa_gambar.txt ]; then
+            head -n 5 laporan_tanpa_gambar.txt >> $GITHUB_STEP_SUMMARY
+          fi
+          ls -lh Kanji_JFT_613.apkg 2>/dev/null || echo "APKG tidak terbentuk"
+          echo "- Ukuran image_cache: $(du -sh image_cache 2>/dev/null | cut -f1)" >> $GITHUB_STEP_SUMMARY
+          echo "- Ukuran audio_cache: $(du -sh audio_cache 2>/dev/null | cut -f1)" >> $GITHUB_STEP_SUMMARY
