@@ -28,7 +28,7 @@ jobs:
           path: |
             audio_cache
             image_cache
-          key: media-cache-${{ hashFiles('Kanji_JFT_613.csv') }}-v1
+          key: media-cache-${{ hashFiles('Kanji_JFT_613.csv') }}-v2
           restore-keys: |
             media-cache-
 
@@ -40,10 +40,10 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python buat_deck.py
 
-      - name: Simpan hasil & cache kalimat ke repo
+      - name: Simpan hasil, cache & laporan ke repo
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add Kanji_JFT_613.apkg cache_kalimat.json 2>/dev/null || true
-          git commit -m "Update deck & cache" || echo "Tidak ada perubahan"
+          git add Kanji_JFT_613.apkg cache_kalimat.json laporan_tanpa_gambar.json laporan_tanpa_gambar.txt 2>/dev/null || true
+          git commit -m "Update deck, cache & laporan gambar" || echo "Tidak ada perubahan"
           git push
