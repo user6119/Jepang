@@ -30,12 +30,30 @@
         {{/Level}}
 
         <div class="custom-buttons">
-            <button class="btn btn-show" onclick="pycmd('ans')">Tampilkan Jawaban</button>
+            <button type="button" class="btn btn-show" onclick="showAnswerAD()">Tampilkan Jawaban</button>
         </div>
     </div>
 </div>
 
 <script>
+var anki = null;
+try {
+    if (typeof AnkiDroidJS !== 'undefined') {
+        anki = new AnkiDroidJS({
+            version: "0.0.3",
+            developer: "user6119"
+        });
+    }
+} catch (e) {}
+
+function showAnswerAD() {
+    if (anki && typeof anki.showAnswer === 'function') {
+        anki.showAnswer();
+    } else {
+        try { pycmd('ans'); } catch (e) {}
+    }
+}
+
 (function() {
     var el = document.getElementById("kanji-front");
     if (el) {
