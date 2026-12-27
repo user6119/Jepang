@@ -25,7 +25,7 @@
             
             <div class="meaning-row">
                 <div class="meaning">{{Arti}}</div>
-                <button class="audio-btn" onclick="playSound()" title="Dengarkan">
+                <button type="button" class="audio-btn" ontouchstart="event.stopPropagation()" onclick="replayAudio(event)" title="Dengarkan">
                     <svg viewBox="0 0 24 24">
                         <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
                     </svg>
@@ -51,15 +51,46 @@
         {{/Level}}
 
         <div class="custom-buttons">
-            <button class="btn btn-again" onclick="pycmd('ease1')">Again</button>
-            <button class="btn btn-good" onclick="pycmd('ease3')">Good</button>
+            <button type="button" class="btn btn-again" onclick="answerAD(1)">Again</button>
+            <button type="button" class="btn btn-good" onclick="answerAD(3)">Good</button>
         </div>
 
-        <div id="audio-holder" style="display:none;">{{Audio}}</div>
+        <div id="audio-holder" style="position:absolute; width:1px; height:1px; overflow:hidden; opacity:0; pointer-events:none;">
+            {{Audio}}
+        </div>
     </div>
 </div>
 
 <script>
+var anki = null;
+try {
+    if (typeof AnkiDroidJS !== 'undefined') {
+        anki = new AnkiDroidJS({
+            version: "0.0.3",
+            developer: "user6119"
+        });
+    }
+} catch (e) {}
+
+function answerAD(ease) {
+    if (anki && typeof anki.buttonAnswer === 'function') {
+        anki.buttonAnswer(ease);
+    }
+}
+
+function replayAudio(ev) {
+    if (ev) ev.stopPropagation();
+    var audio = document.querySelector('#audio-holder audio');
+    if (audio) {
+        try {
+            audio.currentTime = 0;
+            audio.play();
+            return;
+        } catch (e) {}
+    }
+    try { pycmd('replay'); } catch (e) {}
+}
+
 (function() {
     var el = document.getElementById("kanji-back");
     if (el) {
@@ -86,14 +117,4 @@
     var bb = document.getElementById("bottom-back");
     if (bb && bb.textContent.trim() === "") bb.style.display = "none";
 })();
-
-function playSound() {
-    var audio = document.querySelector("#audio-holder audio");
-    if (audio) {
-        audio.currentTime = 0;
-        audio.play();
-    } else if (typeof pycmd === "function") {
-        pycmd("replay");
-    }
-}
 </script>
